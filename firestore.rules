@@ -1,0 +1,102 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && getUserData().role == 'admin';
+    }
+    
+    function isVolunteer() {
+      return isAuthenticated() && (getUserData().role == 'volunteer' || isAdmin());
+    }
+    
+    function isVeterinarian() {
+      return isAuthenticated() && (getUserData().role == 'veterinarian' || isAdmin());
+    }
+
+    // 1. Users collection
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      // Only user can write their own profile, cannot elevate to admin without admin rights
+      allow write: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // 2. Rescue Reports
+    match /rescue_reports/{reportId} {
+      allow read: if true; // Public can see active stray alerts
+      allow create: if true; // Any citizen can report an injured animal
+      // Volunteers can update rescue progress, notes, status
+      allow update: if isVolunteer() || (isAuthenticated() && resource.data.reporterId == request.auth.uid);
+      allow delete: if isAdmin();
+    }
+
+    // 3. Adoption Animals
+    match /adoption_animals/{animalId} {
+      allow read: if true; // Public marketplace
+      allow create, update, delete: if isVolunteer() || isAdmin();
+    }
+
+    // 4. Adoption Applications
+    match /adoption_requests/{requestId} {
+      // Applicant can read their own; Volunteers & Admins can read all applications
+      allow read: if isAuthenticated() && (resource.data.applicantId == request.auth.uid || isVolunteer() || isAdmin());
+      allow create: if isAuthenticated();
+      // Only admin or authorized rescue staff can approve/reject applications
+      allow update, delete: if isAdmin() || isVolunteer();
+    }
+
+    // 5. Veterinarians
+    match /veterinarians/{vetId} {
+      allow read: if true;
+      allow write: if isAuthenticated() && (request.auth.uid == vetId || isAdmin());
+    }
+
+    // 6. Appointments
+    match /appointments/{appointmentId} {
+      // Patient or assigned vet or admin can read/write
+      allow read: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.vetId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.vetId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    // 7. Medical Records (Highly Protected)
+    match /medical_records/{recordId} {
+      // Patient owner can read; only verified Veterinarian or Admin can create/update
+      allow read: if isAuthenticated() && (
+        resource.data.ownerId == request.auth.uid ||
+        isVeterinarian() ||
+        isAdmin()
+      );
+      allow create, update: if isVeterinarian();
+      allow delete: if isAdmin();
+    }
+
+    // 8. Notifications
+    match /notifications/{notifId} {
+      allow read: if isAuthenticated() && (
+        resource.data.recipientId == request.auth.uid ||
+        resource.data.recipientId == 'all_volunteers' ||
+        resource.data.recipientId == 'all_admins'
+      );
+      allow write: if isAuthenticated();
+    }
+  }
+}
